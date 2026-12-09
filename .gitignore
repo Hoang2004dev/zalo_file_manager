@@ -1,0 +1,24 @@
+# Local dependencies and Python environments
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Test output
+coverage/
+playwright-report/
+test-results/
+
+# Generated download logs and extension packages
+zalo-download-log-*.json
+zalo-download-errors-*.json
+lich-su-tai.json
+/*.zip
+/*.crx
+
+# Operating system files
+.DS_Store
+Thumbs.db
+Desktop.ini

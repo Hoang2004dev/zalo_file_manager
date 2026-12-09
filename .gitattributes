@@ -1,0 +1,17 @@
+# Use LF for text, including extension source and test scripts.
+* text=auto eol=lf
+
+# Use CRLF when checking out Windows batch scripts.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Keep assets and packages binary.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.pdf binary
+*.zip binary
+*.crx binary
