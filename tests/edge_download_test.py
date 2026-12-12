@@ -1,4 +1,4 @@
-"""Exercise the native Downloads folder and the two JSON reports in Edge."""
+"""Exercise native downloads and manual file name and error exports in Edge."""
 import json
 import os
 from pathlib import Path
@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import expect, sync_playwright
 
 
-BASE = Path(__file__).resolve().parents[1]
+EXTENSION = Path(os.environ.get('ZFM_TEST_EXTENSION', Path(__file__).resolve().parents[1])).resolve()
 FILENAME = 'Báo cáo #1 %.txt'
 PAYLOAD = 'nội dung từ kho file'
 SIZES = ['12 KB', '1.50 MB', '800 B', '2,5 KB']
@@ -51,7 +51,7 @@ with TemporaryDirectory(prefix='zfm-edge-') as temp, sync_playwright() as pw:
     context = pw.chromium.launch_persistent_context(
         profile,
         executable_path=os.environ.get('ZFM_EDGE', '/usr/bin/microsoft-edge'),
-        args=['--no-sandbox', f'--disable-extensions-except={BASE}', f'--load-extension={BASE}'],
+        args=['--no-sandbox', f'--disable-extensions-except={EXTENSION}', f'--load-extension={EXTENSION}'],
         headless=True,
     )
     try:
@@ -71,46 +71,63 @@ with TemporaryDirectory(prefix='zfm-edge-') as temp, sync_playwright() as pw:
         page.goto('https://chat.zalo.me/g111')
         scan()
         assert not list(downloads.iterdir())
+        expect(page.locator('#export-errors')).to_be_disabled()
         page.locator('#select').click()
         page.locator('#download').click()
         expect(page.locator('#status')).to_contain_text('Đã tải 3 · Lỗi 1 · Chưa bắt đầu 0', timeout=20000)
-        expect(page.locator('#status')).to_contain_text('Đã lưu 2 file log trong Downloads.')
         expect(page.locator('#batch-stats')).to_contain_text('3 xong')
         expect(page.locator('#batch-stats')).to_contain_text('1 lỗi')
+        reason = 'Nút tải của file đang bị vô hiệu hóa trong Zalo.'
+        expect(page.locator('.download-error')).to_have_text(reason)
+        expect(page.locator('#export-errors')).to_be_enabled()
 
-        assert all(entry.is_file() for entry in downloads.iterdir())
-        [main_path] = downloads.glob('zalo-download-log-*.json')
-        [error_path] = downloads.glob('zalo-download-errors-*.json')
-        main = json.loads(main_path.read_text(encoding='utf-8'))
-        errors = json.loads(error_path.read_text(encoding='utf-8'))
-        assert main['conversation'] == {'key': 'id-g111', 'id': 'g111', 'name': 'Nhóm kiểm thử'}
-        assert main['scan']['files'] == 4 and main['scan']['knownBytes'] == 1588512
-        assert main['summary']['complete'] == 3 and main['summary']['failed'] == 1
-        by_row = {item['rowId']: item for item in main['files']}
-        for index in [1, 2]:
-            item = by_row[f'item_{index}']
-            assert item['state'] == 'complete' and item['durationMs'] >= 0
-            assert (downloads / item['savedAs']).read_text(encoding='utf-8') == f'{PAYLOAD} {index}'
-            assert item['bytesReceived'] == len((f'{PAYLOAD} {index}').encode('utf-8'))
-        auth = by_row['item_3']
-        assert auth['name'] == 'Auth' and auth['savedAs'] == 'Auth.zip' and auth['state'] == 'complete'
-        assert auth['verifiedOrigin'] and auth['bytesReceived'] == 800
+        assert len(list(downloads.iterdir())) == 3
+        assert not list(downloads.glob('zalo-*.json'))
         assert (downloads / 'Auth.zip').stat().st_size == 800
-        assert [item['rowId'] for item in errors['files']] == ['item_4']
-        assert errors['files'][0]['state'] == 'unavailable'
-        assert errors['files'][0]['reason']
+        copied_files = list(downloads.glob('*.txt'))
+        assert {file.read_text(encoding='utf-8') for file in copied_files} == {f'{PAYLOAD} 1', f'{PAYLOAD} 2'}
         items = worker.evaluate('chrome.downloads.search({})')
         assert all(Path(item['filename']).parent == downloads for item in items)
+
+        page.locator('#export-errors').click()
+        expect(page.locator('#status')).to_contain_text('Đã xuất 1 file lỗi')
+        [error_path] = downloads.glob('zalo-download-errors-*.json')
+        errors = json.loads(error_path.read_text(encoding='utf-8'))
+        assert errors['conversation'] == {'key': 'id-g111', 'id': 'g111', 'name': 'Nhóm kiểm thử'}
+        assert errors['scan']['files'] == 4 and errors['scan']['knownBytes'] == 1588512
+        assert errors['summary']['complete'] == 3 and errors['summary']['failed'] == 1
+        assert [item['rowId'] for item in errors['files']] == ['item_4']
+        assert errors['files'][0]['state'] == 'unavailable'
+        assert errors['files'][0]['reason'] == reason
+
+        page.locator('#clear').click()
+        page.locator('#export-names').click()
+        expect(page.locator('#status')).to_contain_text('Đã xuất 4 tên file')
+        [full_names] = downloads.glob('zalo-file-names-*.txt')
+        assert full_names.read_text(encoding='utf-8').splitlines() == [
+            FILENAME, FILENAME, 'Auth', FILENAME, '- 4 file, 1.515 MB',
+        ]
+        page.locator('#ext').select_option('txt')
+        page.locator('#search').fill('Auth')
+        expect(page.locator('.file')).to_have_count(0)
+        page.locator('#include-extension').uncheck()
+        page.locator('#name-layout').select_option('inline')
+        page.locator('#export-names').click()
+        expect(page.locator('#status')).to_contain_text('Đã xuất 3 tên file')
+        [filtered_names] = set(downloads.glob('zalo-file-names-*.txt')) - {full_names}
+        assert filtered_names.read_text(encoding='utf-8').splitlines() == [
+            ', '.join([Path(FILENAME).stem] * 3), '- 3 file, 1.514 MB',
+        ]
 
         page.reload()
         scan()
         page.locator('#retry').click()
         expect(page.locator('#counts')).to_have_text('Đã chọn 1 file')
         assert page.locator('.file').filter(has_text='Nút tải không khả dụng').locator('input').is_checked()
-        page.locator('#export').click()
-        expect(page.locator('#status')).to_have_text('Đã lưu 2 file log trong Downloads.')
-        assert list(downloads.glob('zalo-download-log-*.json')) == [main_path]
+        page.locator('#export-errors').click()
+        expect(page.locator('#status')).to_contain_text('Đã xuất 1 file lỗi')
+        assert not list(downloads.glob('zalo-download-log-*.json'))
         assert list(downloads.glob('zalo-download-errors-*.json')) == [error_path]
-        print('PASS: native Downloads, file selection, sizes, success and error JSON, reload and retry selection')
+        print('PASS: native Downloads, manual name and error exports, reload and retry selection')
     finally:
         context.close()

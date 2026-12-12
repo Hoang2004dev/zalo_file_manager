@@ -44,6 +44,14 @@
     return expected.lastIndexOf('.') <= 0 && dot > 0 && dot < base.length - 1 &&
       filenameMatches(base.slice(0, dot), expected);
   }
+  function extensionIndex(name) {
+    const dot = name.lastIndexOf('.');
+    return dot > 0 && dot < name.length - 1 ? dot : -1;
+  }
+  function extension(name) {
+    const dot = extensionIndex(name);
+    return dot < 0 ? '' : name.slice(dot + 1).toLowerCase();
+  }
   function mergeRows(map, rows) { for (const row of rows) map.set(row.id, row); return map; }
   function scrollStep(height) { return Math.max(1, Math.floor(height * .70)); }
   function ordered(map) { return Array.from(map.values()).sort((a,b)=>a.top-b.top || a.id.localeCompare(b.id)); }
@@ -62,6 +70,34 @@
     const bytes = Math.round(Number(value) * 1024 ** 'bkmgtp'.indexOf(unit[0]));
     return Number.isSafeInteger(bytes) ? bytes : null;
   }
+  function sumSizes(files) {
+    let knownBytes = 0, unknownSizes = 0;
+    for (const file of files) {
+      const bytes = sizeInBytes(file.size);
+      if (bytes === null) unknownSizes++;
+      else knownBytes += bytes;
+    }
+    return {knownBytes, unknownSizes};
+  }
+  function formatBytes(bytes, number) {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+    let unit = 0;
+    while (bytes >= 1024 && unit < units.length - 1) { bytes /= 1024; unit++; }
+    return `${number.format(bytes)} ${units[unit]}`;
+  }
+  const listNumber = new Intl.NumberFormat('en', {maximumFractionDigits: 3, useGrouping: false});
+  function formatFileList(files, {includeExtension, layout}) {
+    const names = files.map(({name}) => {
+      const dot = extensionIndex(name);
+      return includeExtension || dot < 0 ? name : name.slice(0, dot);
+    });
+    const {knownBytes, unknownSizes} = sumSizes(files);
+    const totals = [`- ${files.length} file`];
+    if (unknownSizes < files.length) totals.push(formatBytes(knownBytes, listNumber));
+    if (unknownSizes) totals.push(`${unknownSizes} file chưa rõ dung lượng`);
+    const separator = layout === 'inline' ? ', ' : '\n';
+    return `${names.join(separator)}\n${totals.join(', ')}\n`;
+  }
   function isError(state) {
     return ['interrupted', 'unavailable', 'unconfirmed', 'canceled'].includes(state);
   }
@@ -77,6 +113,8 @@
     }
     return totals;
   }
-  const api = {SELECTORS,readRow,readRows,conversationIdentity,fileKey,basename,filenameMatches,filenameMatchesAddedExtension,mergeRows,scrollStep,ordered,sizeInBytes,isError,summarize};
+  const api = {SELECTORS, readRow, readRows, conversationIdentity, fileKey, basename, filenameMatches,
+    filenameMatchesAddedExtension, extension, mergeRows, scrollStep, ordered, sizeInBytes, sumSizes,
+    formatBytes, formatFileList, isError, summarize};
   if (typeof module !== 'undefined') module.exports = api; else g.ZFMCore = api;
 })(globalThis);

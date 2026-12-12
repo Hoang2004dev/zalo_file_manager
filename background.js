@@ -3,6 +3,37 @@ importScripts('core.js', 'download-log.js');
 
 const C = ZFMCore;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const interruptReasons = {
+  FILE_FAILED: 'Edge không ghi được file vào thư mục tải xuống.',
+  FILE_ACCESS_DENIED: 'Edge không có quyền ghi vào vị trí lưu file.',
+  FILE_NO_SPACE: 'Ổ đĩa đích không đủ dung lượng trống.',
+  FILE_NAME_TOO_LONG: 'Tên hoặc đường dẫn lưu file quá dài.',
+  FILE_TOO_LARGE: 'File vượt quá giới hạn dung lượng tại vị trí lưu.',
+  FILE_VIRUS_INFECTED: 'Phần mềm bảo mật báo file có mã độc.',
+  FILE_TRANSIENT_ERROR: 'Edge gặp lỗi tạm thời khi ghi file.',
+  FILE_BLOCKED: 'File bị chặn theo cài đặt bảo mật.',
+  FILE_SECURITY_CHECK_FAILED: 'Edge không hoàn tất kiểm tra bảo mật của file.',
+  FILE_TOO_SHORT: 'Dữ liệu file ngắn hơn kích thước cần có.',
+  FILE_HASH_MISMATCH: 'Mã kiểm tra của dữ liệu nhận được không khớp.',
+  FILE_SAME_AS_SOURCE: 'Đường dẫn lưu trùng với đường dẫn file nguồn.',
+  NETWORK_FAILED: 'Kết nối mạng gặp lỗi trong lúc tải.',
+  NETWORK_TIMEOUT: 'Kết nối mạng hết thời gian chờ.',
+  NETWORK_DISCONNECTED: 'Kết nối mạng bị ngắt trong lúc tải.',
+  NETWORK_SERVER_DOWN: 'Máy chủ tải xuống đang ngừng hoạt động.',
+  NETWORK_INVALID_REQUEST: 'Yêu cầu tải xuống không hợp lệ.',
+  SERVER_FAILED: 'Máy chủ báo lỗi khi cung cấp file.',
+  SERVER_NO_RANGE: 'Máy chủ không hỗ trợ tải tiếp từ vị trí đã dừng.',
+  SERVER_BAD_CONTENT: 'Máy chủ trả về nội dung không hợp lệ.',
+  SERVER_UNAUTHORIZED: 'Máy chủ yêu cầu xác thực để tải file.',
+  SERVER_CERT_PROBLEM: 'Chứng chỉ bảo mật của máy chủ gặp lỗi.',
+  SERVER_FORBIDDEN: 'Máy chủ từ chối quyền tải file.',
+  SERVER_UNREACHABLE: 'Edge không kết nối được với máy chủ tải xuống.',
+  SERVER_CONTENT_LENGTH_MISMATCH: 'Dung lượng dữ liệu nhận được khác với dung lượng máy chủ công bố.',
+  SERVER_CROSS_ORIGIN_REDIRECT: 'Lượt tải bị chuyển hướng sang một nguồn khác.',
+  USER_CANCELED: 'Lượt tải đã bị hủy trong Edge.',
+  USER_SHUTDOWN: 'Edge đã đóng khi file đang tải.',
+  CRASH: 'Edge gặp sự cố khi file đang tải.',
+};
 let operations = Promise.resolve();
 let exportQueue = Promise.resolve();
 
@@ -30,10 +61,13 @@ function scope(chat, tab) {
   return tab.incognito ? 'private:' + chat.key : chat.key;
 }
 
-function validFile(file) {
-  return file && typeof file.rowId === 'string' && file.rowId.startsWith('item_') && file.rowId.length <= 220 &&
-    typeof file.name === 'string' && file.name.length > 0 && file.name.length <= 1024 &&
+function validFileDetails(file) {
+  return file && typeof file.name === 'string' && file.name.length > 0 && file.name.length <= 1024 &&
     typeof file.size === 'string' && file.size.length <= 100;
+}
+
+function validFile(file) {
+  return validFileDetails(file) && typeof file.rowId === 'string' && file.rowId.startsWith('item_') && file.rowId.length <= 220;
 }
 
 function validScan(scan, selected) {
@@ -70,6 +104,13 @@ async function ownedBatch(id, sender) {
   return batch;
 }
 
+async function conversationBatch(message, sender) {
+  const chat = validateConversation(message.chat);
+  const batch = await ZFMLogs.batch(message.batchId);
+  if (!batch || batch.scope !== scope(chat, sender.tab)) throw Error('Không tìm thấy nhật ký cuộc trò chuyện.');
+  return batch;
+}
+
 async function currentFile(message, sender) {
   const batch = await ownedBatch(message.batchId, sender);
   const file = await ZFMLogs.file(batch.id, message.rowId);
@@ -97,17 +138,24 @@ function duration(startedAt, endedAt) {
   return Number.isFinite(elapsed) ? Math.max(0, elapsed) : undefined;
 }
 
+function downloadError(reasonCode) {
+  const reason = Object.hasOwn(interruptReasons, reasonCode) ? interruptReasons[reasonCode]
+    : reasonCode ? 'Edge báo lượt tải bị gián đoạn.' : 'Edge báo lượt tải bị gián đoạn mà không cung cấp mã lỗi.';
+  return {reason, reasonCode};
+}
+
 function fromDownload(file, item) {
   const state = item.state === 'interrupted' && item.error === 'USER_CANCELED' ? 'canceled' : item.state;
   const startedAt = item.startTime || file.requestedAt;
   const endedAt = state === 'in_progress' ? undefined : item.endTime || file.endedAt || new Date().toISOString();
+  const {reason, reasonCode} = C.isError(state) ? downloadError(item.error) : {};
   return {
     ...file, state, downloadId: item.id, verifiedOrigin: fromZalo(item), startedAt, endedAt,
     durationMs: duration(startedAt, endedAt), savedAs: C.basename(item.filename) || undefined,
     bytesReceived: Number.isFinite(item.bytesReceived) && item.bytesReceived >= 0 ? item.bytesReceived : undefined,
     totalBytes: item.totalBytes >= 0 ? item.totalBytes : undefined,
     fileSize: item.fileSize >= 0 ? item.fileSize : undefined,
-    reason: item.error || undefined, paused: item.paused || undefined,
+    reason, reasonCode, paused: item.paused || undefined,
     danger: item.danger && item.danger !== 'safe' ? item.danger : undefined,
   };
 }
@@ -130,7 +178,7 @@ function identifyFile(message, sender) {
     const confirmed = matches.filter(fromZalo);
     // An added suffix is only a fallback when Edge identifies Zalo as the source.
     const candidates = confirmed.length ? confirmed : addedExtensions.length ? addedExtensions : matches.filter(item => !item.referrer);
-    if (candidates.length !== 1) return {ambiguous: candidates.length > 1};
+    if (candidates.length !== 1) return {matches: candidates.length};
     const result = fromDownload(file, candidates[0]);
     await ZFMLogs.putFiles([result]);
     return {file: result};
@@ -155,7 +203,14 @@ function snapshot(batch, files) {
     id: batch.id, conversation: batch.conversation, scan: batch.scan, startedAt: batch.startedAt,
     endedAt: batch.endedAt, durationMs: duration(batch.startedAt, batch.endedAt || new Date().toISOString()),
     outcome: batch.outcome, problem: batch.problem, summary: C.summarize(files),
-    files: files.map(({batchId, recognitionDeadline, ...file}) => file),
+    files: files.map(({batchId, recognitionDeadline, ...file}) => {
+      if (['interrupted', 'canceled'].includes(file.state) && !file.reasonCode) {
+        // Older records stored the Edge code in the reason field.
+        const code = /^[A-Z][A-Z_]+$/.test(file.reason || '') ? file.reason : undefined;
+        if (code || !file.reason) return {...file, ...downloadError(code)};
+      }
+      return file;
+    }),
   };
 }
 
@@ -167,8 +222,10 @@ async function refreshBatch(batch) {
   for (let offset = 0; offset < active.length; offset += 50) {
     await Promise.all(active.slice(offset, offset + 50).map(async file => {
       const [item] = await chrome.downloads.search({id: file.downloadId});
+      const endedAt = new Date().toISOString();
       const latest = item ? fromDownload(file, item) : {
-        ...file, state: 'unconfirmed', reason: 'Không còn lượt tải trong lịch sử Edge.', endedAt: new Date().toISOString(),
+        ...file, state: 'unconfirmed', reason: 'Không còn lượt tải trong lịch sử Edge.',
+        endedAt, durationMs: duration(file.startedAt, endedAt),
       };
       updated.set(file.rowId, latest);
     }));
@@ -187,7 +244,9 @@ async function finishBatch(batch, outcome, problem) {
   const finalized = {...batch, endedAt, outcome, problem};
   await ZFMLogs.finish(finalized, remaining.map(file => ({
     ...file, endedAt, state: file.state === 'queued' ? 'not_started' : 'unconfirmed',
-    durationMs: duration(file.requestedAt, endedAt), reason: problem || 'Đợt tải kết thúc trước khi xử lý xong file này.',
+    durationMs: duration(file.requestedAt, endedAt), reason: problem || (file.state === 'waiting'
+      ? 'Đợt tải kết thúc trước khi Edge xác nhận lượt tải của file này.'
+      : 'Đợt tải kết thúc trước khi xử lý xong file này.'),
   })));
   return refreshBatch(finalized);
 }
@@ -205,7 +264,7 @@ function latestBatch(message, sender) {
 }
 
 chrome.downloads.onChanged.addListener(delta => {
-  if (!delta.state && !delta.paused && !delta.danger) return;
+  if (!delta.state && !delta.error && !delta.paused && !delta.danger) return;
   serialize(async () => {
     const file = await ZFMLogs.download(delta.id);
     if (!file) return;
@@ -222,53 +281,56 @@ chrome.tabs.onRemoved.addListener(tabId => {
   }).catch(() => {});
 });
 
-async function saveJson(filename, history) {
-  const {url} = await chrome.runtime.sendMessage({target: 'zfm-journal', history});
-  if (!url) throw Error('Không tạo được nội dung log.');
-  const id = await chrome.downloads.download({url, filename, conflictAction: 'overwrite', saveAs: false});
-  const deadline = Date.now() + 20000;
-  while (Date.now() < deadline) {
-    const [item] = await chrome.downloads.search({id});
-    if (item?.state === 'interrupted') throw Error(item.error || 'Edge báo tải gián đoạn.');
-    if (item?.state === 'complete') return C.basename(item.filename);
-    await sleep(250);
-  }
-  throw Error('Edge chưa xác nhận đã lưu log.');
-}
-
-function exportBatch(message, sender) {
-  const chat = validateConversation(message.chat);
+function saveExport(filename, content, mimeType, conflictAction = 'uniquify') {
   const result = exportQueue.then(async () => {
-    const batch = await serialize(async () => {
-      const log = await ZFMLogs.batch(message.batchId);
-      if (!log || log.scope !== scope(chat, sender.tab)) throw Error('Không tìm thấy nhật ký cuộc trò chuyện.');
-      return refreshBatch(log);
-    });
-    const stamp = batch.startedAt.replace(/[.:]/g, '-') + '-' + batch.id.slice(0, 8);
-    const generatedAt = new Date().toISOString();
-    const files = [];
-    const errors = [];
     if (!await chrome.offscreen.hasDocument()) {
       await chrome.offscreen.createDocument({
-        url: 'journal.html', reasons: ['BLOBS'], justification: 'Create local JSON downloads for the download and error logs.',
+        url: 'journal.html', reasons: ['BLOBS'], justification: 'Create local file list and error report downloads.',
       });
     }
     try {
-      const reports = [
-        ['zalo-download-log-' + stamp + '.json', batch],
-        ['zalo-download-errors-' + stamp + '.json', {...batch, files: batch.files.filter(file => C.isError(file.state))}],
-      ];
-      for (const [filename, report] of reports) {
-        try { files.push(await saveJson(filename, {...report, version: 1, generatedAt})); }
-        catch (error) { errors.push(filename + ' · ' + error.message); }
+      const response = await chrome.runtime.sendMessage({target: 'zfm-journal', content, mimeType});
+      if (!response?.url) throw Error('Không tạo được nội dung file xuất.');
+      const id = await chrome.downloads.download({url: response.url, filename, conflictAction, saveAs: false});
+      const deadline = Date.now() + 20000;
+      while (Date.now() < deadline) {
+        const [item] = await chrome.downloads.search({id});
+        if (item?.state === 'interrupted') {
+          const {reason, reasonCode} = downloadError(item.error);
+          throw Error(reasonCode ? `${reason} (${reasonCode})` : reason);
+        }
+        if (item?.state === 'complete') return C.basename(item.filename);
+        await sleep(250);
       }
+      throw Error('Edge chưa xác nhận đã lưu file xuất.');
     } finally {
       await chrome.offscreen.closeDocument().catch(() => {});
     }
-    return {files, errors, batch};
   });
   exportQueue = result.catch(() => {});
   return result;
+}
+
+async function exportErrors(message, sender) {
+  const batch = await serialize(async () => refreshBatch(await conversationBatch(message, sender)));
+  if (!batch.endedAt || batch.summary.active || !batch.summary.failed) return {batch};
+  const report = {...batch, version: 1, generatedAt: new Date().toISOString(),
+    files: batch.files.filter(file => C.isError(file.state))};
+  const stamp = batch.startedAt.replace(/[.:]/g, '-') + '-' + batch.id.slice(0, 8);
+  const filename = await saveExport('zalo-download-errors-' + stamp + '.json',
+    JSON.stringify(report, null, 2) + '\n', 'application/json', 'overwrite');
+  return {filename, batch};
+}
+
+async function exportNames({files, includeExtension, layout}) {
+  if (!Array.isArray(files) || !files.length || !files.every(validFileDetails) ||
+      typeof includeExtension !== 'boolean' || !['lines', 'inline'].includes(layout)) {
+    throw Error('Danh sách tên file hoặc tùy chọn xuất không hợp lệ.');
+  }
+  const stamp = new Date().toISOString().replace(/[.:]/g, '-');
+  const filename = await saveExport('zalo-file-names-' + stamp + '.txt',
+    C.formatFileList(files, {includeExtension, layout}), 'text/plain;charset=utf-8');
+  return {filename};
 }
 
 async function handleMessage(message, sender) {
@@ -276,7 +338,10 @@ async function handleMessage(message, sender) {
     case 'ZFM_BATCH_START': return startBatch(message, sender);
     case 'ZFM_BATCH_LATEST': return latestBatch(message, sender);
     case 'ZFM_BATCH_STATUS':
-      return serialize(async () => refreshBatch(await ownedBatch(message.batchId, sender)));
+      return serialize(async () => {
+        const batch = message.chat ? await conversationBatch(message, sender) : await ownedBatch(message.batchId, sender);
+        return refreshBatch(batch);
+      });
     case 'ZFM_ATTEMPT_START': return prepareFile(message, sender);
     case 'ZFM_ATTEMPT_FIND': return identifyFile(message, sender);
     case 'ZFM_ATTEMPT_ERROR': return markFile(message, sender);
@@ -284,7 +349,8 @@ async function handleMessage(message, sender) {
       return serialize(async () => finishBatch(await ownedBatch(message.batchId, sender),
         ['completed', 'stopped', 'attention'].includes(message.outcome) ? message.outcome : 'stopped',
         String(message.problem || '').slice(0, 1000)));
-    case 'ZFM_BATCH_EXPORT': return exportBatch(message, sender);
+    case 'ZFM_EXPORT_ERRORS': return exportErrors(message, sender);
+    case 'ZFM_EXPORT_NAMES': return exportNames(message);
     default: return {};
   }
 }

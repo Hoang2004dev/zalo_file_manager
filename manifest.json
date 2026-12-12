@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Zalo File Manager",
-  "version": "1.3.1",
-  "description": "Tải các file đã chọn từ Zalo Web, xem thống kê và nhật ký tải.",
+  "version": "1.5.0",
+  "description": "Tải nhiều file trên Zalo Web, xem, thả và thu hồi emoji trên tin nhắn chứa file.",
   "permissions": ["downloads", "offscreen"],
   "background": {"service_worker": "background.js"},
   "content_scripts": [{"matches": ["https://chat.zalo.me/*"], "js": ["core.js", "content.js"], "run_at": "document_idle"}],

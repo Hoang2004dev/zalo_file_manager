@@ -12,6 +12,7 @@ playwright-report/
 test-results/
 
 # Generated download logs and extension packages
+/dist/
 zalo-download-log-*.json
 zalo-download-errors-*.json
 lich-su-tai.json

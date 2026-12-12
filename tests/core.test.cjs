@@ -28,6 +28,24 @@ test('visible file sizes handle Vietnamese and English labels', () => {
   assert.equal(c.sizeInBytes(''), null);
 });
 
+test('file name lists preserve order and duplicates, handle suffixes and sum known sizes', () => {
+  const files = [
+    {name: '1-5.PDF', size: '782.323 MB'},
+    {name: '1-6.backup.pdf', size: '0 B'},
+    {name: '1-5.PDF', size: ''},
+    {name: '.env', size: ''},
+  ];
+  assert.equal(c.extension(files[0].name), 'pdf');
+  assert.equal(c.extension('.env'), '');
+  assert.equal(c.extension('1-5.'), '');
+  assert.equal(c.formatFileList(files, {includeExtension: false, layout: 'lines'}),
+    '1-5\n1-6.backup\n1-5\n.env\n- 4 file, 782.323 MB, 2 file chưa rõ dung lượng\n');
+  assert.equal(c.formatFileList([{name: '1-1.zip', size: '7.34 GB'}, {name: '1-4', size: '0 B'}],
+    {includeExtension: true, layout: 'inline'}), '1-1.zip, 1-4\n- 2 file, 7.34 GB\n');
+  assert.equal(c.formatFileList([files[3]], {includeExtension: false, layout: 'lines'}),
+    '.env\n- 1 file, 1 file chưa rõ dung lượng\n');
+});
+
 test('download totals distinguish errors, active transfers and unstarted files', () => {
   assert.deepEqual(c.summarize([
     {state: 'complete', bytesReceived: 120}, {state: 'in_progress', bytesReceived: 10}, {state: 'waiting'},
